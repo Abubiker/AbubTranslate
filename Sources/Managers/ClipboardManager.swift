@@ -27,12 +27,22 @@ final class ClipboardManager {
                 let count = pasteboard.changeCount
                 guard count != self.lastChangeCount else { return }
                 self.lastChangeCount = count
-                guard Date() >= ClipboardGate.suppressedUntil else { return }
+                guard !ClipboardGate.isInternalOperation else { return }
+                if ClipboardGate.ignoredChangeCount == count {
+                    ClipboardGate.ignoredChangeCount = nil
+                    return
+                }
                 guard ImageOCRManager.hasImage(pasteboard) else { return }
                 onImage()
             }
         }
+        timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         watchTimer = timer
+    }
+
+    func stopWatching() {
+        watchTimer?.invalidate()
+        watchTimer = nil
     }
 }

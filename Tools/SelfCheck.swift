@@ -78,6 +78,20 @@ enum SelfCheck {
         // Вырожденный лимит не уводит в бесконечный цикл.
         precondition(TextChunker.chunks("abc", limit: 0).isEmpty)
 
+        // pieces сохраняет пустые строки между абзацами и ведущий whitespace.
+        let para = "One two three.\n\nFour five six."
+        let paraJoined = TextChunker.pieces(para, limit: 15).map { $0.text + $0.trailing }.joined()
+        precondition(paraJoined == para)
+        let splitPara = "Hello\n\nWorld"
+        precondition(TextChunker.pieces(splitPara, limit: 5).map { $0.text + $0.trailing }.joined() == splitPara)
+
+        // UTF-8 byte-лимит (MyMemory 500 байт): кириллица и CJK режутся строго по байтам.
+        let ruLong = String(repeating: "Привет мир. ", count: 40)
+        let ruPieces = TextChunker.pieces(ruLong, limit: 480, unit: .utf8Bytes)
+        precondition(ruPieces.count > 1)
+        precondition(ruPieces.allSatisfy { $0.text.utf8.count <= 480 })
+        precondition(ruPieces.map { $0.text + $0.trailing }.joined() == ruLong.trimmingCharacters(in: .whitespacesAndNewlines))
+
         print("TextChunker: OK")
     }
 

@@ -1,6 +1,8 @@
 import AppKit
 import CryptoKit
 import Foundation
+import os
+import Security
 
 /// Проверка новых релизов на GitHub и полный самоаппдейт: скачать dmg,
 /// сверить sha256, примонтировать, подменить бандл в /Applications,
@@ -118,6 +120,12 @@ final class UpdateChecker {
 
     @discardableResult
     func check() async -> Status {
+        switch status {
+        case .checking, .downloading, .installing:
+            return status
+        default:
+            break
+        }
         status = .checking
         do {
             let dto = try await Self.fetchLatest()
@@ -143,10 +151,17 @@ final class UpdateChecker {
     /// Полный цикл: загрузка → сверка хэша → монтаж → свап → перезапуск.
     /// При успехе приложение завершается само; при любой вине — статус failed.
     func downloadAndInstall() async {
+        switch status {
+        case .downloading, .installing:
+            return
+        default:
+            break
+        }
         // Кэш доступной версии переживает рестарт, а ссылки на релиз — нет:
         // перепрашиваем API, чтобы не ставить по кэшу несуществующий адрес.
         if pending == nil { await check() }
         guard let info = pending else {
+            if case .failed = status { return }
             status = .failed(UpdateError.noAsset.localizedDescription)
             return
         }
@@ -162,7 +177,7 @@ final class UpdateChecker {
                     self?.downloadProgress = value
                 }
             }
-            guard try Self.sha256Hex(of: dmg) == info.sha256 else {
+            guard try Self.sha256Hex(of: dmg).lowercased() == info.sha256.lowercased() else {
                 try? FileManager.default.removeItem(at: dmg)
                 throw UpdateError.mismatch
             }
@@ -204,9 +219,12 @@ final class UpdateChecker {
         let tag = dto.tag_name.hasPrefix("v") ? String(dto.tag_name.dropFirst()) : dto.tag_name
         guard let asset = dto.assets.first(where: { $0.name.hasSuffix(".dmg") }),
               let digest = asset.digest, digest.hasPrefix("sha256:"),
-              let url = URL(string: asset.browser_download_url)
+              let url = URL(string: asset.browser_download_url),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "github.com" || host.hasSuffix(".github.com") || host.hasSuffix(".githubusercontent.com")
         else { throw UpdateError.noAsset }
-        return ReleaseInfo(version: tag, downloadURL: url, sha256: String(digest.dropFirst("sha256:".count)))
+        return ReleaseInfo(version: tag, downloadURL: url, sha256: String(digest.dropFirst("sha256:".count)).lowercased())
     }
 
     private nonisolated static func sha256Hex(of url: URL) throws -> String {
@@ -259,16 +277,38 @@ final class UpdateChecker {
                 let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                 delegate.session = session
                 let task = session.downloadTask(with: url)
-                box.task = task
+                box.set(task)
                 task.resume()
             }
         } onCancel: {
-            box.task?.cancel()
+            box.cancel()
         }
     }
 
-    private nonisolated final class TaskBox: @unchecked Sendable {
-        var task: URLSessionDownloadTask?
+    private nonisolated final class TaskBox: Sendable {
+        private struct State: @unchecked Sendable {
+            var task: URLSessionDownloadTask?
+            var cancelled = false
+        }
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        func set(_ task: URLSessionDownloadTask) {
+            let shouldCancel = lock.withLock { state -> Bool in
+                state.task = task
+                return state.cancelled
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        func cancel() {
+            let task = lock.withLock { state -> URLSessionDownloadTask? in
+                state.cancelled = true
+                return state.task
+            }
+            task?.cancel()
+        }
     }
 
     private nonisolated final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
@@ -342,12 +382,32 @@ final class UpdateChecker {
     }
 
     private nonisolated static func scheduleRestart(bundlePath: String, cleanupPaths: [String]) {
-        let script = "sleep 2; /usr/bin/open \"\(bundlePath)\"; "
-            + cleanupPaths.map { "rm -rf \"\($0)\";" }.joined(separator: " ")
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
+        let script = #"pid="$1"; app="$2"; shift 2; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; /usr/bin/open "$app"; for p in "$@"; do rm -rf "$p"; done"#
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script]
+        process.arguments = ["-c", script, "--", pid, bundlePath] + cleanupPaths
         try? process.run()
+    }
+
+    /// Проверяет подпись и bundle identifier скачанного `.app` in-process через
+    /// Security.framework (не вызывает CLI `codesign` и не триггерит CLT).
+    private nonisolated static func verifyBundleSignature(at url: URL) throws {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess,
+              let code = staticCode
+        else { throw UpdateError.badPackage }
+
+        let status = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), nil)
+        guard status == errSecSuccess else { throw UpdateError.mismatch }
+
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(code, [], &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let bundleID = info[kSecCodeInfoIdentifier as String] as? String,
+              let expectedID = Bundle.main.bundleIdentifier,
+              bundleID == expectedID
+        else { throw UpdateError.mismatch }
     }
 
     /// Монтирует dmg, копирует бандл в staging на том же томе, свапает
@@ -361,13 +421,17 @@ final class UpdateChecker {
         let staged = URL(fileURLWithPath: "\(installDir)/.AbubTranslate-staged-\(UUID().uuidString).app")
         let old = URL(fileURLWithPath: "\(installDir)/.AbubTranslate-old-\(UUID().uuidString).app")
         try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: mount) }
+        defer {
+            try? fm.removeItem(at: mount)
+            try? fm.removeItem(at: dmg)
+        }
         do {
             try await runTool("/usr/bin/hdiutil",
                               ["attach", "-nobrowse", "-quiet", "-mountpoint", mount.path, dmg.path])
             let sourceApp = mount.appendingPathComponent("AbubTranslate.app")
             guard fm.fileExists(atPath: sourceApp.path) else { throw UpdateError.badPackage }
             try fm.copyItem(at: sourceApp, to: staged)
+            try verifyBundleSignature(at: staged)
             try fm.moveItem(at: current, to: old)
             do {
                 try fm.moveItem(at: staged, to: current)
@@ -375,7 +439,6 @@ final class UpdateChecker {
                 try? fm.moveItem(at: old, to: current)
                 throw error
             }
-            try? fm.removeItem(at: dmg)
             try? await runTool("/usr/bin/hdiutil", ["detach", "-quiet", mount.path])
             return old
         } catch {

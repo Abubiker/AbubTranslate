@@ -50,6 +50,7 @@ struct PanelView: View {
             }
         }
         .environment(\.locale, model.effectiveLocale)
+        .environment(\.layoutDirection, model.layoutDirection)
         .preferredColorScheme(model.preferredColorScheme)
         .animation(.smooth(duration: 0.22), value: model.status)
         .animation(.smooth(duration: 0.2), value: model.translatedText)
@@ -161,7 +162,7 @@ struct PanelView: View {
         let selected = model.sourceLanguageCode ?? "auto"
         return Menu {
             Button {
-                model.sourceLanguageCode = nil
+                model.setSourceLanguageAndRetranslate(nil)
             } label: {
                 HStack {
                     Text(model.localizedString("Auto-detect"))
@@ -171,7 +172,7 @@ struct PanelView: View {
             Divider()
             ForEach(all, id: \.self) { option in
                 Button {
-                    model.sourceLanguageCode = option
+                    model.setSourceLanguageAndRetranslate(option)
                 } label: {
                     HStack {
                         Text(model.displayName(for: option))

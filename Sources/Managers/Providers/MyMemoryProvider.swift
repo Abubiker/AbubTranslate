@@ -18,8 +18,8 @@ struct MyMemoryProvider: TranslationProvider {
         // let-копия: @Sendable-замыкание параллельных чанков не может
         // захватывать mutable var.
         let translator = configured
-        return try await translateChunked(text, from: source, to: target) {
-            try await translator.translate($0, from: source, to: target)
+        return try await translateChunked(text, from: source, to: target, unit: .utf8Bytes) {
+            try await translator.translateChunk($0, from: source, to: target)
         }
     }
 }

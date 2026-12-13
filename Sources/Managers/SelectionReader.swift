@@ -1,12 +1,13 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Защита от само-триггера: restore буфера после синтетического ⌘C/V
-/// поднимает changeCount с чужой картинкой — watch изображениям в буфере
-/// должен пропустить это окно.
+/// Защита от само-триггера: синтетический ⌘C/V и restore буфера поднимают
+/// changeCount — watch картинок должен пропустить именно эти внутренние изменения,
+/// не глотая последующие реальные скриншоты пользователя.
 @MainActor
 enum ClipboardGate {
-    nonisolated(unsafe) static var suppressedUntil = Date.distantPast
+    static var isInternalOperation = false
+    static var ignoredChangeCount: Int?
 }
 
 /// Читает выделенный текст и вставляет перевод на место выделения.
@@ -24,6 +25,13 @@ final class SelectionReader {
     /// AX-вызовы к зависшему приложению блокируют поток на секунды —
     /// обрываем переписку с элементом раньше фолбэка.
     private let axTimeout: Float = 0.3
+    private var isPasteboardBusy = false
+
+    private enum AXSelectionResult {
+        case text(String)
+        case ownApp
+        case unavailable
+    }
 
     static var isTrusted: Bool {
         AXIsProcessTrusted()
@@ -41,17 +49,35 @@ final class SelectionReader {
     /// Буфер обмена в любом случае остаётся таким, каким был.
     func readSelection() async -> String? {
         guard Self.isTrusted else { return nil }
-        if let ax = readSelectionViaAX() { return ax }
+        switch readSelectionViaAX() {
+        case .text(let ax): return ax
+        case .ownApp: return nil
+        case .unavailable: break
+        }
+
+        // Защита от параллельного повторного вызова (двойной хоткей):
+        // второй вызов иначе снапшотит буфер уже после нашего ⌘C и потеряет оригинал.
+        guard !isPasteboardBusy else { return nil }
+        isPasteboardBusy = true
+        ClipboardGate.isInternalOperation = true
+        defer {
+            isPasteboardBusy = false
+            ClipboardGate.isInternalOperation = false
+        }
 
         let pasteboard = NSPasteboard.general
         let saved = snapshot(of: pasteboard)
         let before = pasteboard.changeCount
 
         await waitHotKeyModifiersReleased()
-        guard postCommandC() else { return nil }
+        guard !Task.isCancelled, postCommandC() else { return nil }
 
         var waited = Duration.zero
         while waited < timeout {
+            if Task.isCancelled {
+                if pasteboard.changeCount != before { restore(saved, to: pasteboard) }
+                return nil
+            }
             try? await Task.sleep(for: pollStep)
             waited += pollStep
             guard pasteboard.changeCount != before else { continue }
@@ -68,51 +94,66 @@ final class SelectionReader {
     }
 
     /// Быстрый путь: системный AX-элемент → focused app → focused UI
-    /// element → `AXSelectedText`. Пустой/nil-ответ означает «этот клиент
-    /// не отдаёт», и вызывающий падает на clipboard-путь, а не «выделения
-    /// нет» — различить их снаружи нельзя.
-    private func readSelectionViaAX() -> String? {
+    /// element → `AXSelectedText`. Отдельно распознаём своё приложение, чтобы
+    /// не падать в синтетический ⌘C поверх собственного поповера/настроек.
+    private func readSelectionViaAX() -> AXSelectionResult {
         let system = AXUIElementCreateSystemWide()
         var appRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &appRef) == .success,
-              let appRef
-        else { return nil }
+              let appRef,
+              CFGetTypeID(appRef) == AXUIElementGetTypeID()
+        else { return .unavailable }
         let app = appRef as! AXUIElement
         AXUIElementSetMessagingTimeout(app, axTimeout)
 
         // Свой собственный поповер с focused-полем ввода давал бы «выделение
-        // из себя же» — читаем только чужое приложение. kAXPidAttribute не
-        // в Swift-оверлее ApplicationServices — константа стабильна как строка.
-        var own = false
-        var pidRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(app, "AXPID" as CFString, &pidRef) == .success,
-           let number = pidRef as? NSNumber, number.intValue == getpid() { own = true }
-        guard !own else { return nil }
+        // из себя же» — читаем только чужое приложение.
+        var pid: pid_t = 0
+        if AXUIElementGetPid(app, &pid) == .success, pid == getpid() {
+            return .ownApp
+        }
 
         var elRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &elRef) == .success,
-              let elRef
-        else { return nil }
+              let elRef,
+              CFGetTypeID(elRef) == AXUIElementGetTypeID()
+        else { return .unavailable }
         let element = elRef as! AXUIElement
 
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
               let text = value as? String
-        else { return nil }
+        else { return .unavailable }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : text
+        return trimmed.isEmpty ? .unavailable : .text(text)
     }
 
     /// Вставляет `text` на место выделения целевого приложения: пишет в
     /// буфер, шлёт ⌘V и возвращает прежний буфер обратно — перевод к
     /// моменту restore уже в документе, буфер снова «как был».
     func replaceClipboardAndPaste(_ text: String) async -> Bool {
+        guard !isPasteboardBusy else { return false }
         let pasteboard = NSPasteboard.general
+        // Без Accessibility синтетический ⌘V не дойдёт — оставляем перевод
+        // в буфере, чтобы пользователь мог нажать ⌘V руками.
+        guard Self.isTrusted else {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            return false
+        }
+
+        isPasteboardBusy = true
+        ClipboardGate.isInternalOperation = true
+        defer {
+            isPasteboardBusy = false
+            ClipboardGate.isInternalOperation = false
+        }
+
         let saved = snapshot(of: pasteboard)
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        await waitHotKeyModifiersReleased()
         guard postCommand(.init(kVK_ANSI_V)) else {
-            restore(saved, to: pasteboard)
             return false
         }
         try? await Task.sleep(for: .milliseconds(350))
@@ -147,9 +188,10 @@ final class SelectionReader {
     /// записи от другого приложения ровно в то же окно в 300мс.
     private func restore(_ items: [NSPasteboardItem], to pasteboard: NSPasteboard) {
         pasteboard.clearContents()
-        ClipboardGate.suppressedUntil = Date().addingTimeInterval(1.5)
-        guard !items.isEmpty else { return }
-        pasteboard.writeObjects(items)
+        if !items.isEmpty {
+            pasteboard.writeObjects(items)
+        }
+        ClipboardGate.ignoredChangeCount = pasteboard.changeCount
     }
 
     // MARK: - Синтетические клавиши

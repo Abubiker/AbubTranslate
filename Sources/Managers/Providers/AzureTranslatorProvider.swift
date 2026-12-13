@@ -32,10 +32,16 @@ struct AzureTranslatorProvider: TranslationProvider {
         }
     }
 
-    /// У Azure нет короткого кода "zh" — только zh-Hans/zh-Hant. Остальные
-    /// коды в языковых списках приложения совпадают с азуровскими один в один.
+    /// У Azure нет коротких кодов "zh", "sr", "mn" без скрипта, а норвежский
+    /// называется "nb" (не "no").
     private func azureCode(_ iso: String) -> String {
-        iso == "zh" ? "zh-Hans" : iso
+        switch iso.lowercased() {
+        case "zh": return "zh-Hans"
+        case "sr": return "sr-Cyrl"
+        case "mn": return "mn-Cyrl"
+        case "no": return "nb"
+        default: return iso
+        }
     }
 
     private func translateChunk(_ chunk: String, from source: String, to target: String) async throws -> String {
@@ -60,7 +66,7 @@ struct AzureTranslatorProvider: TranslationProvider {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: [["Text": chunk]])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw TranslationProviderError.badResponse
         }
@@ -89,6 +95,9 @@ struct AzureTranslatorProvider: TranslationProvider {
         let code = decoded?.error.code
         let message = decoded?.error.message ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
 
+        if status == 403, code == 403001 {
+            return .quotaExceeded
+        }
         if status == 401 || status == 403 {
             return .service("Azure: \(message)")
         }
@@ -101,7 +110,10 @@ struct AzureTranslatorProvider: TranslationProvider {
             }
             return .service("Azure (429): \(message)")
         }
-        if status == 400, let code, code == 400036 || code == 400018 {
+        if (500...599).contains(status) {
+            return .serverError(status, "Azure (\(code.map(String.init) ?? "\(status)")): \(message)")
+        }
+        if status == 400, let code, code == 400036 || code == 400018 || code == 400035 {
             return .notSupported
         }
         return .service("Azure (\(code.map(String.init) ?? "\(status)")): \(message)")

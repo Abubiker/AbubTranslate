@@ -27,14 +27,20 @@ struct DeepLProvider: TranslationProvider {
         }
     }
 
-    /// source_lang не требует диалектного варианта (просто "EN", "PT", "ZH").
+    /// source_lang не принимает диалектных/скриптовых суффиксов (нужно "EN", "PT", "ZH", "NB").
+    private func deepLSourceCode(_ iso: String) -> String {
+        let base = String(iso.split(separator: "-").first ?? Substring(iso)).lowercased()
+        return base == "no" ? "NB" : base.uppercased()
+    }
+
     /// target_lang для EN/PT/ZH требует вариант, иначе 400 — берём разумный
     /// дефолт (US/европейский португальский/упрощённый китайский).
     private func deepLTargetCode(_ iso: String) -> String {
-        switch iso {
+        switch iso.lowercased() {
         case "en": return "EN-US"
         case "pt": return "PT-PT"
         case "zh": return "ZH-HANS"
+        case "no": return "NB"
         default: return iso.uppercased()
         }
     }
@@ -59,7 +65,7 @@ struct DeepLProvider: TranslationProvider {
         request.timeoutInterval = 20
         request.setValue("DeepL-Auth-Key \(k)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw TranslationProviderError.badResponse
         }
@@ -89,11 +95,11 @@ struct DeepLProvider: TranslationProvider {
         request.setValue("DeepL-Auth-Key \(k)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "text": [chunk],
-            "source_lang": source.uppercased(),
+            "source_lang": deepLSourceCode(source),
             "target_lang": deepLTargetCode(target),
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw TranslationProviderError.badResponse
         }
@@ -127,6 +133,9 @@ struct DeepLProvider: TranslationProvider {
         if status == 429 {
             // Rate limit, не квота — метка (429) для ChunkRetry.
             return .service("DeepL (429): \(message)")
+        }
+        if status == 529 || (500...599).contains(status) {
+            return .serverError(status, "DeepL (\(status)): \(message)")
         }
         if status == 400 {
             return .notSupported

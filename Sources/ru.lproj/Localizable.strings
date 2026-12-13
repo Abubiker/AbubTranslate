@@ -288,7 +288,7 @@
 "Not granted yet" = "Ещё не выдан";
 "Granted" = "Выдан";
 "Try it right now" = "Попробуйте прямо сейчас";
-"Select any word in any window — a browser, Notes, a chat — and press %@. AbubTranslate shows the panel itself." = "Выделите любое слово в любом окне — браузер, Заметки, чат — и нажмите %@. AbubTranslate сам покажет панель.";
+"Select any word in a browser, Notes, or a chat, then press %@. AbubTranslate shows the panel itself." = "Выделите любое слово в любом окне — браузер, Заметки, чат — и нажмите %@. AbubTranslate сам покажет панель.";
 "Waiting for your first selection…" = "Жду первое выделение…";
 "It works. Translation done." = "Работает. Перевод выполнен.";
 "Translate via MyMemory" = "Перевести через MyMemory";
@@ -299,3 +299,17 @@
 "Yandex Cloud Translate. Requires an API key, billed per character." = "Yandex Cloud Translate. Нужен API-ключ, оплата посимвольная.";
 "LibreTranslate instance. Own URL, key optional on self-hosted." = "Инстанс LibreTranslate. Свой URL, ключ необязателен на self-hosted.";
 "Cloud models (LibreTranslate)" = "Облачные модели (LibreTranslate)";
+
+"Automatic fallback if LibreTranslate has no key or fails." = "Автоматический запасной перевод, если у LibreTranslate нет ключа или он не ответил.";
+"Automatic fallback if Yandex has no key or fails." = "Автоматический запасной перевод, если у Яндекса нет ключа или он не ответил.";
+"Disable model thinking" = "Отключить размышления модели";
+"Empty URL means the public instance (key required). Your own instance needs no key unless started with --api-keys." = "Пустой URL — публичный сервер (нужен ключ). Собственный инстанс работает без ключа, если не запущен с --api-keys.";
+"Folder ID" = "ID каталога";
+"Server URL" = "URL сервера";
+"Turns off reasoning tokens on DeepSeek/Qwen/o-series models — the main cause of slow translations. Strict servers that reject the extra fields get an automatic retry without them." = "Отключает reasoning-токены у моделей DeepSeek/Qwen/o-серии — главную причину медленного перевода. Строгие серверы, отклоняющие лишние поля, автоматически получают повтор без них.";
+"Yandex Cloud Translate" = "Yandex Cloud Translate";
+"Yandex Cloud, billed per character — a card must be linked. API key with the translate scope from the IAM console." = "Yandex Cloud, оплата посимвольно — требуется привязанная карта. API-ключ со scope translate из консоли IAM.";
+"Yandex key" = "Ключ Яндекса";
+"optional for service-account keys" = "необязательно для ключей сервисного аккаунта";
+"optional on self-hosted" = "необязательно для своего сервера";
+"service account API key" = "API-ключ сервисного аккаунта";

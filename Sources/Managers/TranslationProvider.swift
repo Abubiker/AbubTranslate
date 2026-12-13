@@ -13,10 +13,64 @@ protocol TranslationProvider: Sendable {
     func translate(_ text: String, from source: String, to target: String) async throws -> String
 }
 
+enum TranslationHTTP {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var _session: URLSession = makeEphemeralSession()
+
+    /// Выделенная ephemeral-сессия для всех провайдеров: тексты пользователя,
+    /// email и ключи не оседают в URLCache на диске и не сохраняют cookies.
+    static var session: URLSession {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _session
+        }
+        set {
+            lock.lock()
+            _session = newValue
+            lock.unlock()
+        }
+    }
+
+    static func makeEphemeralSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        if let protocolClasses {
+            config.protocolClasses = protocolClasses + (config.protocolClasses ?? [])
+        }
+        return URLSession(configuration: config)
+    }
+
+    /// Строгая проверка loopback-хоста по разобранному host из URL (не по подстроке).
+    static func isLoopbackHost(_ host: String?) -> Bool {
+        guard var h = host?.lowercased(), !h.isEmpty else { return false }
+        if h.hasPrefix("[") && h.hasSuffix("]") {
+            h = String(h.dropFirst().dropLast())
+        }
+        return h == "localhost" || h == "127.0.0.1" || h == "::1"
+    }
+
+    /// Валидирует HTTP/HTTPS URL: требует схему http/https и непустой корректный host.
+    static func validatedHTTPURL(_ raw: String) -> URL? {
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              !host.contains(where: \.isWhitespace),
+              let url = components.url
+        else { return nil }
+        return url
+    }
+}
+
 enum TranslationProviderError: LocalizedError {
     case notConfigured(String)
     case quotaExceeded
     case service(String)
+    case serverError(Int, String)
     case badResponse
     case notSupported
 
@@ -29,7 +83,7 @@ enum TranslationProviderError: LocalizedError {
             return appLocalizedString("%@ is not configured", name)
         case .quotaExceeded:
             return appLocalizedString("Daily cloud translation quota is used up")
-        case .service(let msg):
+        case .service(let msg), .serverError(_, let msg):
             return msg
         case .badResponse:
             return appLocalizedString("Cloud translator returned an unexpected response")
@@ -58,7 +112,7 @@ enum ChunkRetry {
         if error is CancellationError { return false }
         if let e = error as? TranslationProviderError {
             switch e {
-            case .badResponse: return true
+            case .badResponse, .serverError: return true
             case .service(let msg):
                 return ["(500)", "(502)", "(503)", "(504)", "(429)"].contains { msg.contains($0) }
             case .notConfigured, .quotaExceeded, .notSupported:
@@ -67,14 +121,14 @@ enum ChunkRetry {
         }
         if let e = error as? CloudTranslator.Failure {
             switch e {
-            case .badResponse: return true
+            case .badResponse, .serverError: return true
             case .quotaExceeded, .service: return false
             }
         }
         if let e = error as? URLError {
             switch e.code {
             case .timedOut, .networkConnectionLost, .cannotConnectToHost,
-                 .cannotFindHost, .notConnectedToInternet, .secureConnectionFailed:
+                 .cannotFindHost, .notConnectedToInternet:
                 return true
             default:
                 return false
@@ -113,9 +167,10 @@ extension TranslationProvider {
         _ text: String,
         from source: String,
         to target: String,
+        unit: TextChunker.LengthUnit = .characters,
         _ translate: @escaping @Sendable (String) async throws -> String
     ) async throws -> String {
-        let pieces = TextChunker.pieces(text, limit: charLimit)
+        let pieces = TextChunker.pieces(text, limit: charLimit, unit: unit)
         guard !pieces.isEmpty else { return "" }
         let window = ChunkWindow()
         if pieces.count == 1 {
@@ -157,6 +212,7 @@ extension TranslationProvider {
     ) async throws -> String {
         var lastError: (any Error)?
         for attempt in 0..<ChunkRetry.attempts {
+            try Task.checkCancellation()
             do {
                 return try await translate(text)
             } catch let error where ChunkRetry.isTransient(error) {

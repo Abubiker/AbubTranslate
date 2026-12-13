@@ -97,13 +97,17 @@ struct HotkeyRecorder: View {
     // английскими на русской системе несмотря на переведённые ключи.
     let title: LocalizedStringKey
     let slot: HotKeyManager.Slot
+    @Binding var activeRecordingSlot: HotKeyManager.Slot?
     /// `false` — комбинация занята, запись откатывается на прежнюю.
     var onChange: (HotkeyBinding) -> Bool
 
     @State private var binding: HotkeyBinding = .defaultTranslate
-    @State private var isRecording = false
     @State private var hasConflict = false
     @State private var monitor: Any?
+
+    private var isRecording: Bool {
+        activeRecordingSlot == slot
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: DSTokens.md) {
@@ -114,7 +118,7 @@ struct HotkeyRecorder: View {
                 .padding(.top, 6)
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 Button {
-                    isRecording ? cancelRecording() : startRecording()
+                    activeRecordingSlot = isRecording ? nil : slot
                 } label: {
                     Text(isRecording ? AppModel.shared.localizedString("Press keys…") : binding.displayString)
                         .font(.system(size: DSTokens.labelSize, weight: .medium))
@@ -138,30 +142,54 @@ struct HotkeyRecorder: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { binding = HotkeyBinding.load(slot: slot) }
-        .onDisappear { cancelRecording() }
+        .onDisappear { stopRecording() }
+        .onChange(of: activeRecordingSlot) { _, newSlot in
+            if newSlot == slot {
+                startRecording()
+            } else {
+                stopRecording()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            if isRecording { activeRecordingSlot = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if isRecording { activeRecordingSlot = nil }
+        }
     }
 
     private func startRecording() {
-        isRecording = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+        guard monitor == nil else { return }
+        AppModel.shared.hotKeys.suspendAll()
+        // Слушаем только .keyDown — .flagsChanged пропускаем AppKit,
+        // иначе состояние модификаторов ломается во всём приложении.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
             handleEvent(event)
             return nil
         }
     }
 
-    private func cancelRecording() {
-        isRecording = false
+    private func stopRecording() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        if activeRecordingSlot == nil {
+            AppModel.shared.hotKeys.resumeAll()
+        }
     }
+
+    private static let reservedCommandOnlyKeys: Set<UInt16> = [
+        UInt16(kVK_ANSI_Q), UInt16(kVK_ANSI_W), UInt16(kVK_ANSI_H), UInt16(kVK_ANSI_M),
+        UInt16(kVK_ANSI_C), UInt16(kVK_ANSI_V), UInt16(kVK_ANSI_X), UInt16(kVK_ANSI_Z),
+        UInt16(kVK_ANSI_A),
+    ]
 
     private func handleEvent(_ event: NSEvent) {
         guard event.type == .keyDown else { return }
         // Esc — отмена записи.
         if event.keyCode == UInt16(kVK_Escape) {
-            cancelRecording()
+            activeRecordingSlot = nil
             return
         }
         // NSEvent-модификаторы → Carbon-биты для RegisterEventHotKey.
@@ -171,8 +199,15 @@ struct HotkeyRecorder: View {
         if flags.contains(.shift) { carbonMods |= UInt32(shiftKey) }
         if flags.contains(.option) { carbonMods |= UInt32(optionKey) }
         if flags.contains(.control) { carbonMods |= UInt32(controlKey) }
-        guard carbonMods != 0 else {
-            // Модификатор без основной клавиши — игнорируем.
+        // Нельзя биндить только Shift без ⌘/⌥/⌃ (сломает заглавные буквы во всей ОС).
+        let hasPrimaryModifier = (carbonMods & UInt32(cmdKey | optionKey | controlKey)) != 0
+        guard hasPrimaryModifier else {
+            return
+        }
+        // Системные ⌘Q / ⌘W / ⌘C / ⌘V и т.п. не перехватываем.
+        if carbonMods == UInt32(cmdKey), Self.reservedCommandOnlyKeys.contains(event.keyCode) {
+            hasConflict = true
+            activeRecordingSlot = nil
             return
         }
         let newBinding = HotkeyBinding(
@@ -191,6 +226,6 @@ struct HotkeyRecorder: View {
             binding = previous
             hasConflict = true
         }
-        cancelRecording()
+        activeRecordingSlot = nil
     }
 }

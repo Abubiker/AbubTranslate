@@ -62,10 +62,27 @@ codesign --force --deep --options runtime -s "$ABUBTRANSLATE_SIGN_IDENTITY" "$AP
 codesign --verify --verbose "$APP"
 
 echo "==> установка в /Applications"
-pkill -9 -f AbubTranslate.app 2>/dev/null || true
-sleep 1
-rm -rf /Applications/AbubTranslate.app
-cp -R "$APP" /Applications/
+if pkill -x AbubTranslate 2>/dev/null; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x AbubTranslate >/dev/null 2>&1 || break
+        sleep 0.2
+    done
+    pkill -9 -x AbubTranslate 2>/dev/null || true
+fi
+staged="/Applications/.AbubTranslate-staged-$$.app"
+old="/Applications/.AbubTranslate-old-$$.app"
+rm -rf "$staged" "$old"
+ditto "$APP" "$staged"
+if [ -d /Applications/AbubTranslate.app ]; then
+    mv /Applications/AbubTranslate.app "$old"
+fi
+if mv "$staged" /Applications/AbubTranslate.app; then
+    rm -rf "$old"
+else
+    [ -d "$old" ] && mv "$old" /Applications/AbubTranslate.app
+    rm -rf "$staged"
+    exit 1
+fi
 codesign --verify --verbose /Applications/AbubTranslate.app
 
 echo "==> готово: /Applications/AbubTranslate.app"

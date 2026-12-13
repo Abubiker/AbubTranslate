@@ -12,10 +12,15 @@ enum LanguageDetector {
     /// наоборот, ломает распознавание целиком (проверено замером).
     private static let commonSourcePriors: [NLLanguage: Double] = {
         var priors: [NLLanguage: Double] = [:]
-        for code in ["ru", "en", "uk", "de", "fr", "es", "it", "pt", "zh", "ja", "ko", "ar", "tr", "pl", "nl", "cs"] {
+        for code in [
+            "ru", "en", "uk", "de", "fr", "es", "it", "pt",
+            "ja", "ko", "ar", "tr", "pl", "nl", "cs",
+            "da", "nb", "sv", "fi",
+        ] {
             priors[NLLanguage(rawValue: code)] = (code == "en" || code == "ru") ? 6.0 : 1.0
         }
         priors[.simplifiedChinese] = 1.0
+        priors[.traditionalChinese] = 1.0
         return priors
     }()
 
@@ -23,6 +28,14 @@ enum LanguageDetector {
         let plain = topHypotheses(text, priors: nil)
         guard let (code, confidence) = plain.first else { return nil }
         if confidence >= confidentThreshold {
+            return Locale.Language(identifier: code)
+        }
+        // Если чистый проход уверенно видит язык вне commonSourcePriors
+        // (например, близкородственная пара вроде da/nb делит ~1.0 между собой),
+        // не позволяем приорному списку вытеснить его чужим языком.
+        let topTwoSum = plain.prefix(2).reduce(0.0) { $0 + $1.1 }
+        if topTwoSum >= 0.85,
+           plain.prefix(2).allSatisfy({ commonSourcePriors[NLLanguage(rawValue: $0.0)] == nil }) {
             return Locale.Language(identifier: code)
         }
         let hinted = topHypotheses(text, priors: commonSourcePriors)
@@ -36,8 +49,9 @@ enum LanguageDetector {
         let recognizer = NLLanguageRecognizer()
         if let priors { recognizer.languageHints = priors }
         recognizer.processString(text)
-        return recognizer.__languageHypotheses(withMaximum: 3)
-            .map { ($0.key.rawValue, $0.value.doubleValue) }
+        return recognizer.languageHypotheses(withMaximum: 3)
+            .filter { $0.key != .undetermined }
+            .map { ($0.key.rawValue, $0.value) }
             .sorted { $0.1 > $1.1 }
     }
 }

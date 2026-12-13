@@ -100,8 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         // Бейдж «в буфере картинка» — мягкий пуш к OCR без модалок и без
         // самовольного перевода: точка в заголовке статус-итема наследует
         // цвет менюбара (в отличие от template-оверлея).
-        AppModel.shared.onClipboardImageChanged = { [weak self] on in
-            self?.statusItem?.button?.title = on ? " •" : ""
+        AppModel.shared.onClipboardImageChanged = { [weak self] _ in
+            guard let self else { return }
+            let checker = UpdateChecker.shared
+            self.applyStatusItemUpdate(status: checker.status, progress: checker.downloadProgress)
         }
         AppModel.shared.startClipboardImageWatch()
         AppModel.shared.applyAppearance()
@@ -459,6 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     // MARK: - Онбординг
 
     private var onboardingWindow: NSWindow?
+    private var onboardingCloseObserver: NSObjectProtocol?
 
     /// Первый запуск: не слайд-шоу скриншотов, а три живых шага —
     /// выбрать язык, выдать доступ, реально перевыделить текст хоткеем.
@@ -468,7 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         let view = OnboardingView(onComplete: { [weak self] in
             UserDefaults.standard.set(true, forKey: "onboarded")
             self?.onboardingWindow?.close()
-            self?.onboardingWindow = nil
+            self?.cleanupOnboardingWindow()
         })
         let controller = NSHostingController(rootView: view.environment(AppModel.shared))
         let window = NSWindow(contentViewController: controller)
@@ -479,17 +482,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         // Крестик — тоже завершение онбординга. Без этого закрытие окна
         // кнопкой не ставило флаг и показ вылезал при каждом запуске
         // (проверено жизнью).
-        NotificationCenter.default.addObserver(
+        if let existing = onboardingCloseObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        onboardingCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
-        ) { _ in
-            UserDefaults.standard.set(true, forKey: "onboarded")
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                UserDefaults.standard.set(true, forKey: "onboarded")
+                self?.cleanupOnboardingWindow()
+            }
         }
         window.center()
         onboardingWindow = window
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func cleanupOnboardingWindow() {
+        if let observer = onboardingCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+            onboardingCloseObserver = nil
+        }
+        onboardingWindow = nil
     }
 
     /// «О программе»: короткое описание, версия, лицензия, автор, ссылка на
@@ -732,10 +749,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             button.title = title
         } else if let base = statusIcon {
             button.image = base
-            button.title = ""
+            button.title = AppModel.shared.hasClipboardImage ? " •" : ""
         } else {
             button.image = nil
-            button.title = "A⇄Я"
+            button.title = AppModel.shared.hasClipboardImage ? "A⇄Я •" : "A⇄Я"
         }
     }
 
@@ -829,8 +846,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        Task { @MainActor [weak self] in
-            self?.startInstall()
+        let id = response.notification.request.identifier
+        if id.hasPrefix("update-"), !id.hasPrefix("update-installed-") {
+            Task { @MainActor [weak self] in
+                self?.startInstall()
+            }
         }
         completionHandler()
     }

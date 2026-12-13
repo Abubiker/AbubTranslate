@@ -46,6 +46,7 @@ final class AppModel {
 
     private var pendingText = ""
     private var translationTask: Task<Void, Never>?
+    private var ocrTask: Task<Void, Never>?
     private var autoTranslateTask: Task<Void, Never>?
     private var sourceRetranslateTask: Task<Void, Never>?
     /// Последний уже переведённый оригинал — чтобы правка текста не гоняла
@@ -82,6 +83,9 @@ final class AppModel {
         KeychainHelper.migrateIfNeeded()
         migrateLegacyTargetLanguage()
         migrateEngineModeIfNeeded()
+        targetLanguageCode = Self.loadStoredTargetLanguageCode()
+        sourceLanguageCode = Self.loadStoredSourceLanguageCode()
+        engineMode = Self.loadStoredEngineMode()
         currentTargetCode = targetLanguageCode
         // Резолвнутый при первом запуске язык надо сразу записать:
         // appLocalizedString читает "appLocale" из UserDefaults напрямую,
@@ -100,17 +104,19 @@ final class AppModel {
         "zh", "ja", "ko", "ar", "tr", "pl", "nl", "cs",
     ]
 
-    /// Язык перевода. Явный, а не выведенный из пары: пара A⇄B не показывала,
-    /// куда именно уйдёт текст, и требовала эвристик для языков вне пары.
-    /// Ключ новый — `targetLanguage` занят легаси-значением первой версии.
-    var targetLanguageCode: String {
-        get {
-            if let stored = UserDefaults.standard.string(forKey: "targetLanguageV2"), !stored.isEmpty {
-                return stored
-            }
-            return Self.systemLanguageCode
+    private static func loadStoredTargetLanguageCode() -> String {
+        if let stored = UserDefaults.standard.string(forKey: "targetLanguageV2"), !stored.isEmpty {
+            return stored
         }
-        set { UserDefaults.standard.set(newValue, forKey: "targetLanguageV2") }
+        return systemLanguageCode
+    }
+
+    /// Язык перевода. Хранимое @Observable-свойство: смена цели сразу обновляет все View.
+    var targetLanguageCode: String = AppModel.loadStoredTargetLanguageCode() {
+        didSet {
+            guard oldValue != targetLanguageCode else { return }
+            UserDefaults.standard.set(targetLanguageCode, forKey: "targetLanguageV2")
+        }
     }
 
     /// Язык macOS, если движок его знает, иначе английский.
@@ -119,16 +125,18 @@ final class AppModel {
         return fallbackLanguageCodes.contains(code) ? code : "en"
     }
 
+    private static func loadStoredSourceLanguageCode() -> String? {
+        let raw = UserDefaults.standard.string(forKey: "sourceLanguage")
+        if raw == nil || raw == "auto" || raw?.isEmpty == true { return nil }
+        return raw
+    }
+
     /// Язык-источник: nil = авто-определение (NLLanguageRecognizer), иначе фиксированный код.
-    /// Показывается в меню как "Auto-detect".
-    var sourceLanguageCode: String? {
-        get {
-            let raw = UserDefaults.standard.string(forKey: "sourceLanguage")
-            if raw == nil || raw == "auto" || raw?.isEmpty == true { return nil }
-            return raw
-        }
-        set {
-            if let v = newValue, !v.isEmpty, v != "auto" {
+    /// Хранимое @Observable-свойство: выбор в PanelView/SettingsView синхронизируется автоматически.
+    var sourceLanguageCode: String? = AppModel.loadStoredSourceLanguageCode() {
+        didSet {
+            guard oldValue != sourceLanguageCode else { return }
+            if let v = sourceLanguageCode, !v.isEmpty, v != "auto" {
                 UserDefaults.standard.set(v, forKey: "sourceLanguage")
             } else {
                 UserDefaults.standard.removeObject(forKey: "sourceLanguage")
@@ -195,17 +203,19 @@ final class AppModel {
 
     // MARK: - Движок перевода
 
-    var engineMode: EngineMode {
-        get {
-            if let raw = UserDefaults.standard.string(forKey: "translationEngine"),
-               let mode = EngineMode.migrated(from: raw)
-            {
-                return mode
-            }
-            return .appleOnly
+    private static func loadStoredEngineMode() -> EngineMode {
+        if let raw = UserDefaults.standard.string(forKey: "translationEngine"),
+           let mode = EngineMode.migrated(from: raw)
+        {
+            return mode
         }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: "translationEngine")
+        return .appleOnly
+    }
+
+    var engineMode: EngineMode = AppModel.loadStoredEngineMode() {
+        didSet {
+            guard oldValue != engineMode else { return }
+            UserDefaults.standard.set(engineMode.rawValue, forKey: "translationEngine")
         }
     }
 
@@ -474,6 +484,10 @@ final class AppModel {
         Locale(identifier: appLocaleRaw)
     }
 
+    var layoutDirection: LayoutDirection {
+        Locale.Language(identifier: appLocaleRaw).characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
+    }
+
     /// Форсированная локализация по appLocaleRaw — нужна для ЛЮБОГО текста
     /// вне тела SwiftUI View (NSMenu, сообщения об ошибках AppModel):
     /// String(localized:) там не видит .environment(\.locale:), берёт
@@ -617,14 +631,17 @@ final class AppModel {
         hasClipboardImage = false
         showPanel?()
         translationTask?.cancel()
+        ocrTask?.cancel()
         sourceText = ""
         translatedText = ""
         lastProviderName = "OCR"
         lastUsedCloud = false
         status = .working
-        Task { @MainActor [weak self] in
+        ocrTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let text = await ImageOCRManager.recognize(data) else {
+            let text = await ImageOCRManager.recognize(data)
+            guard !Task.isCancelled else { return }
+            guard let text else {
                 self.lastProviderName = nil
                 self.status = .failed(self.localizedString("No text found in the image"))
                 return
@@ -720,10 +737,11 @@ final class AppModel {
     /// умерло бы без перезапуска).
     func restartApp() {
         let path = Bundle.main.bundlePath
-        let script = "sleep 2; /usr/bin/open \"\(path)\""
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
+        let script = #"pid="$1"; app="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; /usr/bin/open "$app""#
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script]
+        process.arguments = ["-c", script, "--", pid, path]
         do {
             try process.run()
         } catch {
@@ -734,9 +752,11 @@ final class AppModel {
     }
 
     func speakLastTranslation() {
-        let text = translatedText.isEmpty ? (speech.lastSpokenText ?? "") : translatedText
+        let isCurrent = !translatedText.isEmpty
+        let text = isCurrent ? translatedText : (speech.lastSpokenText ?? "")
         guard !text.isEmpty else { return }
-        speech.toggleSpeakLast(text: text, languageCode: currentTargetCode)
+        let lang = isCurrent ? currentTargetCode : (speech.lastSpokenLanguageCode ?? currentTargetCode)
+        speech.toggleSpeakLast(text: text, languageCode: lang)
     }
 
     func stopSpeech() {
@@ -748,8 +768,22 @@ final class AppModel {
 
     // MARK: - Перевод
 
+    private var cacheConfigFingerprint: String {
+        switch engineMode {
+        case .openAICompatible:
+            return "\(openAIBaseURL ?? "")|\(openAIModel ?? "")|\(openAIDisableThinking)"
+        case .libreTranslate:
+            return libreTranslateBaseURL ?? ""
+        case .azureCloud:
+            return azureRegion ?? ""
+        default:
+            return ""
+        }
+    }
+
     func translate(text rawText: String) {
         translationTask?.cancel()
+        ocrTask?.cancel()
         autoTranslateTask?.cancel()
         // Вотчер языкового пакета принадлежит прошлому переводу: если тот
         // кончился ошибкой, вотчер оставался жив и при доустановке пакета
@@ -772,6 +806,7 @@ final class AppModel {
             engine: engineMode,
             source: sourceLanguageCode ?? "auto",
             target: targetLanguageCode,
+            config: cacheConfigFingerprint,
             text: text
         )
         if let cached = TranslationCache.load(cacheKey) {
@@ -980,17 +1015,28 @@ final class AppModel {
             my.contactEmail = cloudContactEmail
             return [DeepLProvider(), my]
         case .openAICompatible:
+            let provider = OpenAICompatibleProvider()
+            // Локальный LLM (Ollama/LM Studio): никогда не сливать приватный текст
+            // в публичный MyMemory при сбое или выключенном сервере.
+            if provider.isLocalEndpoint {
+                return [provider]
+            }
             var my = MyMemoryProvider()
             my.contactEmail = cloudContactEmail
-            return [OpenAICompatibleProvider(), my]
+            return [provider, my]
         case .yandexCloud:
             var my = MyMemoryProvider()
             my.contactEmail = cloudContactEmail
             return [YandexTranslateProvider(), my]
         case .libreTranslate:
+            let provider = LibreTranslateProvider()
+            // Self-hosted LibreTranslate: не отправлять текст наружу при сбое.
+            if provider.isSelfHosted {
+                return [provider]
+            }
             var my = MyMemoryProvider()
             my.contactEmail = cloudContactEmail
-            return [LibreTranslateProvider(), my]
+            return [provider, my]
         default:
             return []
         }
@@ -1057,6 +1103,7 @@ final class AppModel {
         var lastError: String?
 
         for provider in providers {
+            guard !Task.isCancelled else { return }
             guard provider.isConfigured() else { continue }
             status = .workingCloud
             lastProviderName = provider.name
@@ -1069,6 +1116,8 @@ final class AppModel {
                 finishTranslation(result)
                 return
             } catch is CancellationError {
+                return
+            } catch let urlError as URLError where urlError.code == .cancelled {
                 return
             } catch let err as TranslationProviderError {
                 switch err {
@@ -1143,6 +1192,7 @@ final class AppModel {
         status = .failed(message)
         canOfferFallbackEngine = false
         pendingCacheKey = nil
+        pendingText = ""
         translateStarted = nil
     }
 
@@ -1180,6 +1230,7 @@ final class AppModel {
     /// висящий с прошлого раза перевод.
     func clearAll() {
         translationTask?.cancel()
+        ocrTask?.cancel()
         autoTranslateTask?.cancel()
         sourceRetranslateTask?.cancel()
         preparingWatchdog?.cancel()
@@ -1193,6 +1244,7 @@ final class AppModel {
         lastUsedCache = false
         lastElapsed = nil
         pendingCacheKey = nil
+        pendingText = ""
         canOfferFallbackEngine = false
         copiedFlash = false
         status = .idle

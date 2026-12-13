@@ -10,17 +10,33 @@ import CryptoKit
 /// LRU-зачистка по mtime при переполнении бюджета.
 @MainActor
 enum TranslationCache {
-    private static let ttl: TimeInterval = 90 * 24 * 3600
-    private static let budgetBytes = 20 * 1024 * 1024
-    private static let version = "v1"
+    private nonisolated static let ttl: TimeInterval = 90 * 24 * 3600
+    private nonisolated static let budgetBytes = 20 * 1024 * 1024
+    private nonisolated static let version = "v1"
+    private nonisolated static let pruneEveryNWrites = 20
 
-    private static var dir: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    private nonisolated static let ioQueue = DispatchQueue(
+        label: "com.opensource.abubtranslate.cache",
+        qos: .utility
+    )
+    private nonisolated(unsafe) static var writesSincePrune = 0
+
+    private nonisolated static let dir: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("AbubTranslate/cache", isDirectory: true)
-    }
+    }()
 
-    static func key(engine: EngineMode, source: String, target: String, text: String) -> String {
-        let raw = "\(version)\u{1f}\(engine.rawValue)\u{1f}\(source)\u{1f}\(target)\u{1f}\(text)"
+    static func key(
+        engine: EngineMode,
+        source: String,
+        target: String,
+        config: String = "",
+        text: String
+    ) -> String {
+        let raw = config.isEmpty
+            ? "\(version)\u{1f}\(engine.rawValue)\u{1f}\(source)\u{1f}\(target)\u{1f}\(text)"
+            : "\(version)\u{1f}\(engine.rawValue)\u{1f}\(config)\u{1f}\(source)\u{1f}\(target)\u{1f}\(text)"
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -28,34 +44,51 @@ enum TranslationCache {
         let url = dir.appendingPathComponent(key)
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
-              Date().timeIntervalSince1970 - entry.ts < ttl,
               !entry.text.isEmpty
         else { return nil }
-        // Обновляем mtime на каждое обращение — иначе pruneIfNeeded сортирует
-        // по дате записи, а не по дате использования, и вычищает "горячие"
-        // записи раньше "холодных".
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        guard Date().timeIntervalSince1970 - entry.ts < ttl else {
+            ioQueue.async { try? FileManager.default.removeItem(at: url) }
+            return nil
+        }
+        // Обновляем mtime в фоне — LRU-порядок сохраняется без блокировки main thread.
+        ioQueue.async {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        }
         return entry.text
     }
 
     static func store(_ key: String, _ translation: String) {
         guard !translation.isEmpty else { return }
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Entry(text: translation, ts: Date().timeIntervalSince1970))
-            try data.write(to: dir.appendingPathComponent(key), options: .atomic)
-        } catch {
-            NSLog("AbubTranslate cache write failed: \(error.localizedDescription)")
+        let entry = Entry(text: translation, ts: Date().timeIntervalSince1970)
+        ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(entry)
+                try data.write(to: dir.appendingPathComponent(key), options: .atomic)
+            } catch {
+                NSLog("AbubTranslate cache write failed: \(error.localizedDescription)")
+            }
+            writesSincePrune += 1
+            if writesSincePrune >= pruneEveryNWrites {
+                writesSincePrune = 0
+                pruneIfNeededOnIOQueue()
+            }
         }
-        pruneIfNeeded()
     }
 
-    private struct Entry: Codable {
+    static func clearAll() {
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: dir)
+            writesSincePrune = 0
+        }
+    }
+
+    private struct Entry: Codable, Sendable {
         let text: String
         let ts: TimeInterval
     }
 
-    private static func pruneIfNeeded() {
+    private nonisolated static func pruneIfNeededOnIOQueue() {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],

@@ -20,15 +20,37 @@ struct LibreTranslateProvider: TranslationProvider {
     var key: String? { KeychainHelper.libreTranslateKey }
 
     /// Ключ не обязателен: self-hosted инстансы его не знают. Настроенным
-    /// считаем наличие URL (пустой URL = публичный инстанс по умолчанию).
-    func isConfigured() -> Bool { true }
+    /// считаем валидный URL (пустой URL = публичный инстанс по умолчанию).
+    func isConfigured() -> Bool { endpointURL() != nil }
+
+    /// Пользователь явно указал свой self-hosted инстанс (не публичный libretranslate.com).
+    var isSelfHosted: Bool {
+        let raw = (baseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, let url = endpointURL(), let host = url.host?.lowercased() else { return false }
+        return host != "libretranslate.com"
+    }
 
     var effectiveBaseURL: String {
         let raw = (baseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var base = raw.isEmpty ? "https://libretranslate.com" : raw
-        if !base.contains("://") { base = "https://" + base }
+        if !base.contains("://") {
+            let hostCandidate = base.split(separator: "/").first.map(String.init) ?? base
+            let hostOnly = hostCandidate.hasPrefix("[")
+                ? (hostCandidate.split(separator: "]").first.map { String($0.dropFirst()) } ?? hostCandidate)
+                : (hostCandidate.split(separator: ":").first.map(String.init) ?? hostCandidate)
+            let scheme = TranslationHTTP.isLoopbackHost(hostOnly) ? "http://" : "https://"
+            base = scheme + base
+        }
         while base.hasSuffix("/") { base.removeLast() }
         return base
+    }
+
+    func endpointURL() -> URL? {
+        guard let base = TranslationHTTP.validatedHTTPURL(effectiveBaseURL) else { return nil }
+        if base.path.hasSuffix("/translate") {
+            return base
+        }
+        return TranslationHTTP.validatedHTTPURL(effectiveBaseURL + "/translate")
     }
 
     func translate(_ text: String, from source: String, to target: String) async throws -> String {
@@ -37,8 +59,15 @@ struct LibreTranslateProvider: TranslationProvider {
         }
     }
 
+    private func libreCode(_ iso: String) -> String {
+        iso.lowercased() == "nb" ? "no" : iso
+    }
+
     private func translateChunk(_ chunk: String, from source: String, to target: String) async throws -> String {
-        var request = URLRequest(url: URL(string: effectiveBaseURL + "/translate")!)
+        guard let url = endpointURL() else {
+            throw TranslationProviderError.notConfigured(name)
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -47,8 +76,8 @@ struct LibreTranslateProvider: TranslationProvider {
         // --api-keys; Bearer-заголовок понимает только облако.
         var body: [String: Any] = [
             "q": chunk,
-            "source": source,
-            "target": target,
+            "source": libreCode(source),
+            "target": libreCode(target),
             "format": "text",
         ]
         if let k = key?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty {
@@ -56,7 +85,7 @@ struct LibreTranslateProvider: TranslationProvider {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw TranslationProviderError.badResponse }
         guard (200...299).contains(http.statusCode) else {
             throw mapError(status: http.statusCode, data: data)
@@ -100,6 +129,8 @@ struct LibreTranslateProvider: TranslationProvider {
                 return .notSupported
             }
             return .service("LibreTranslate (400): \(message)")
+        case 500...599:
+            return .serverError(status, "LibreTranslate (\(status)): \(message)")
         default:
             return .service("LibreTranslate (\(status)): \(message)")
         }

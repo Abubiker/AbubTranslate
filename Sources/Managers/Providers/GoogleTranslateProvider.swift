@@ -31,26 +31,29 @@ struct GoogleTranslateProvider: TranslationProvider {
         }
     }
 
+    private func googleCode(_ iso: String) -> String {
+        iso.lowercased() == "nb" ? "no" : iso
+    }
+
     private func translateChunk(_ chunk: String, from source: String, to target: String) async throws -> String {
         guard let k = key?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else {
             throw TranslationProviderError.notConfigured(name)
         }
 
-        var components = URLComponents(string: "https://translation.googleapis.com/language/translate/v2")!
-        components.queryItems = [URLQueryItem(name: "key", value: k)]
-
-        var request = URLRequest(url: components.url!)
+        let url = URL(string: "https://translation.googleapis.com/language/translate/v2")!
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(k, forHTTPHeaderField: "X-Goog-Api-Key")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "q": chunk,
-            "target": target,
-            "source": source,
+            "target": googleCode(target),
+            "source": googleCode(source),
             "format": "text",
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw TranslationProviderError.badResponse
         }
@@ -84,8 +87,14 @@ struct GoogleTranslateProvider: TranslationProvider {
         let reason = decoded?.error.errors?.first?.reason
         let message = decoded?.error.message ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
 
-        if status == 403, message.uppercased().contains("QUOTA") {
-            return .quotaExceeded
+        if status == 403 {
+            let upper = message.uppercased()
+            if upper.contains("QUOTA") || upper.contains("DAILY LIMIT") || reason == "dailyLimitExceeded" {
+                return .quotaExceeded
+            }
+        }
+        if (500...599).contains(status) {
+            return .serverError(status, "Google (\(status)): \(message)")
         }
         if reason == "invalidLanguagePair" || reason == "invalidTarget" {
             return .notSupported

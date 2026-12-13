@@ -24,17 +24,32 @@ enum KeychainHelper {
 
     @discardableResult
     static func save(_ value: String, for key: String) -> OSStatus {
-        SecItemDelete(baseQuery(for: key) as CFDictionary)
-        guard !value.isEmpty else { return errSecSuccess }
-
-        var addQuery = baseQuery(for: key)
-        addQuery[kSecValueData as String] = Data(value.utf8)
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        if status != errSecSuccess {
-            NSLog("Keychain save failed \(key): \(status)")
+        guard !value.isEmpty else {
+            return SecItemDelete(baseQuery(for: key) as CFDictionary)
         }
-        return status
+
+        let query = baseQuery(for: key)
+        let data = Data(value.utf8)
+        let updateStatus = SecItemUpdate(
+            query as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        if updateStatus == errSecSuccess {
+            return errSecSuccess
+        }
+        if updateStatus != errSecItemNotFound {
+            NSLog("Keychain update failed \(key): \(updateStatus)")
+            return updateStatus
+        }
+
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus != errSecSuccess {
+            NSLog("Keychain save failed \(key): \(addStatus)")
+        }
+        return addStatus
     }
 
     static func load(for key: String) -> String? {
@@ -114,6 +129,7 @@ enum KeychainHelper {
     /// Миграция старых UserDefaults ключей в Keychain (если были).
     static func migrateIfNeeded() {
         let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "keychain.migrated.v1") else { return }
         defaults.removeObject(forKey: "hfToken")
         // HuggingFace убран из приложения — подчищаем то, что могло
         // остаться в Keychain от предыдущих версий: без провайдера этот
@@ -124,5 +140,6 @@ enum KeychainHelper {
         // libre_api_key больше не чистим — провайдеры вернулись в приложение.
         defaults.removeObject(forKey: "libreTranslateURL")
         delete(for: "libre_url")
+        defaults.set(true, forKey: "keychain.migrated.v1")
     }
 }

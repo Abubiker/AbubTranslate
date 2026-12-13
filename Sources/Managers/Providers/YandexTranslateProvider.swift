@@ -31,14 +31,18 @@ struct YandexTranslateProvider: TranslationProvider {
         }
     }
 
+    private func yandexCode(_ iso: String) -> String {
+        iso.lowercased() == "nb" ? "no" : iso
+    }
+
     private func translateChunk(_ chunk: String, from source: String, to target: String) async throws -> String {
         guard let k = key?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else {
             throw TranslationProviderError.notConfigured(name)
         }
 
         var body: [String: Any] = [
-            "sourceLanguageCode": source,
-            "targetLanguageCode": target,
+            "sourceLanguageCode": yandexCode(source),
+            "targetLanguageCode": yandexCode(target),
             "texts": [chunk],
             "format": "PLAIN_TEXT",
         ]
@@ -53,7 +57,7 @@ struct YandexTranslateProvider: TranslationProvider {
         request.setValue("Api-Key \(k)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TranslationHTTP.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw TranslationProviderError.badResponse }
         guard (200...299).contains(http.statusCode) else {
             throw mapError(status: http.statusCode, data: data)
@@ -96,6 +100,8 @@ struct YandexTranslateProvider: TranslationProvider {
                 return .notSupported
             }
             return .service("Yandex (400): \(message)")
+        case 500...599:
+            return .serverError(status, "Yandex (\(status)): \(message)")
         default:
             return .service("Yandex (\(status)): \(message)")
         }

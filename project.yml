@@ -16,22 +16,23 @@ knownRegions:
   - ja
   - ar
   - hi
-  - Base
 
 targets:
   AbubTranslate:
     type: application
     platform: macOS
     sources:
-      - Sources
+      - path: Sources
+        excludes:
+          - "**/.DS_Store"
       - path: LICENSE
         buildPhase: resources
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: AbubTranslate
-        CFBundleShortVersionString: "1.0.1"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.0.2"
+        CFBundleVersion: "3"
         LSUIElement: true
         # Локальный трафик без TLS: Ollama/LM Studio на localhost и
         # self-hosted LibreTranslate в LAN — штатные сценарии приложения.
@@ -47,7 +48,6 @@ settings:
     ENABLE_HARDENED_RUNTIME: true
     GENERATE_INFOPLIST_FILE: false
     ARCHS: arm64
-    ONLY_ACTIVE_ARCH: true
     SUPPORTED_ARCHS: arm64
     EXCLUDED_ARCHS[sdk=macosx*]: x86_64
     MACOSX_DEPLOYMENT_TARGET: "15.0"

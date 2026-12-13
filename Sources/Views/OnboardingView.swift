@@ -47,6 +47,7 @@ struct OnboardingView: View {
         .padding(DSTokens.xl)
         .frame(width: 420)
         .environment(\.locale, model.effectiveLocale)
+        .environment(\.layoutDirection, model.layoutDirection)
         .preferredColorScheme(model.preferredColorScheme)
     }
 
@@ -102,6 +103,12 @@ struct OnboardingView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
+        .task(id: model.needsAccessibilityPermission) {
+            while !Task.isCancelled, model.needsAccessibilityPermission {
+                if NSApp.isActive { model.refreshAccessibility() }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     private var tryStep: some View {
@@ -109,7 +116,7 @@ struct OnboardingView: View {
         return VStack(alignment: .leading, spacing: DSTokens.md) {
             Text("Try it right now")
                 .font(.system(size: 22, weight: .semibold))
-            Text("Select any word in any window — a browser, Notes, a chat — and press \(hotkey). AbubTranslate shows the panel itself.")
+            Text("Select any word in a browser, Notes, or a chat, then press \(hotkey). AbubTranslate shows the panel itself.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
             if model.onboardingSelectionOK {

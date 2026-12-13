@@ -284,7 +284,7 @@
 "Not granted yet" = "Not granted yet";
 "Granted" = "Granted";
 "Try it right now" = "Try it right now";
-"Select any word in any window — a browser, Notes, a chat — and press %@. AbubTranslate shows the panel itself." = "Select any word in any window — a browser, Notes, a chat — and press %@. AbubTranslate shows the panel itself.";
+"Select any word in a browser, Notes, or a chat, then press %@. AbubTranslate shows the panel itself." = "Select any word in a browser, Notes, or a chat, then press %@. AbubTranslate shows the panel itself.";
 "Waiting for your first selection…" = "Waiting for your first selection…";
 "It works. Translation done." = "It works. Translation done.";
 "Translate via MyMemory" = "Translate via MyMemory";

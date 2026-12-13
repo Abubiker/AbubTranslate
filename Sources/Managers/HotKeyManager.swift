@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 /// Виртуальные коды клавиш → не зависят от раскладки;
 /// Caps Lock не входит в модификаторы и на хоткей не влияет.
 final class HotKeyManager: @unchecked Sendable {
-    enum Slot: Int {
+    enum Slot: Int, CaseIterable {
         case translate
         case speak
         case ocr
@@ -45,6 +45,7 @@ final class HotKeyManager: @unchecked Sendable {
             }
         }
         installEventHandlerIfNeeded()
+        let previous = registeredCombos[slot]
         unregisterLocked(slot: slot)
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
@@ -55,10 +56,57 @@ final class HotKeyManager: @unchecked Sendable {
             0,
             &ref
         )
-        guard status == noErr, let ref else { return false }
+        guard status == noErr, let ref else {
+            if let previous {
+                var restoredRef: EventHotKeyRef?
+                let restoreStatus = RegisterEventHotKey(
+                    previous.keyCode,
+                    previous.modifiers,
+                    EventHotKeyID(signature: OSType(0x41425452), id: UInt32(slot.rawValue) + 1),
+                    GetApplicationEventTarget(),
+                    0,
+                    &restoredRef
+                )
+                if restoreStatus == noErr, let restoredRef {
+                    hotKeyRefs[slot] = restoredRef
+                    registeredCombos[slot] = previous
+                }
+            }
+            return false
+        }
         hotKeyRefs[slot] = ref
         registeredCombos[slot] = (keyCode, modifiers)
         return true
+    }
+
+    /// Временно снимает Carbon-регистрацию на время записи хоткея в настройках,
+    /// сохраняя `registeredCombos` для проверки конфликтов между слотами.
+    func suspendAll() {
+        lock.lock(); defer { lock.unlock() }
+        for (slot, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+            hotKeyRefs[slot] = nil
+        }
+    }
+
+    /// Восстанавливает Carbon-регистрацию для всех слотов после окончания записи.
+    func resumeAll() {
+        lock.lock(); defer { lock.unlock() }
+        installEventHandlerIfNeeded()
+        for (slot, combo) in registeredCombos where hotKeyRefs[slot] == nil {
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                combo.keyCode,
+                combo.modifiers,
+                EventHotKeyID(signature: OSType(0x41425452), id: UInt32(slot.rawValue) + 1),
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            )
+            if status == noErr, let ref {
+                hotKeyRefs[slot] = ref
+            }
+        }
     }
 
     func unregister(slot: Slot) {
@@ -100,7 +148,9 @@ final class HotKeyManager: @unchecked Sendable {
                         &hotKeyID
                     ) == noErr
                 else { return noErr }
-                guard let slot = Slot(rawValue: Int(hotKeyID.id) - 1) else { return noErr }
+                guard hotKeyID.signature == OSType(0x41425452),
+                      let slot = Slot(rawValue: Int(hotKeyID.id) - 1)
+                else { return OSStatus(eventNotHandledErr) }
                 DispatchQueue.main.async {
                     manager.onKeyDown?(slot)
                 }

@@ -52,6 +52,7 @@ struct SettingsView: View {
     @State private var openAICheckText: String?
     @State private var openAICheckLoading = false
     @State private var openAICheckSuccess = false
+    @State private var recordingSlot: HotKeyManager.Slot?
 
     var body: some View {
         ScrollView {
@@ -76,7 +77,7 @@ struct SettingsView: View {
             .padding(DSTokens.md)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 500, idealWidth: 560, maxWidth: 640, minHeight: 600, idealHeight: 740, maxHeight: 860)
+        .frame(minWidth: 500, idealWidth: 640, maxWidth: .infinity, minHeight: 600, idealHeight: 740, maxHeight: .infinity)
         .background {
             if #available(macOS 26.0, *) {
                 LiquidGlassBackground()
@@ -85,12 +86,23 @@ struct SettingsView: View {
             }
         }
         .environment(\.locale, model.effectiveLocale)
+        .environment(\.layoutDirection, model.layoutDirection)
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear {
             launchAtLogin = model.isLaunchAtLoginEnabled
             resetCloudDraft()
             sourceLanguage = model.sourceLanguageCode ?? "auto"
             appLocaleRaw = model.appLocaleRaw
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let window = note.object as? NSWindow,
+               window.identifier?.rawValue == "AbubTranslateSettings" {
+                resetCloudDraft()
+            }
+        }
+        .onChange(of: model.sourceLanguageCode) { _, newValue in
+            let next = newValue ?? "auto"
+            if sourceLanguage != next { sourceLanguage = next }
         }
         .onChange(of: sourceLanguage) { _, newValue in
             model.setSourceLanguageAndRetranslate(newValue == "auto" ? nil : newValue)
@@ -157,6 +169,20 @@ struct SettingsView: View {
     }
 
     private func saveCloudDraft() {
+        let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        cloudEmail = trim(cloudEmail)
+        azureKey = trim(azureKey)
+        azureRegion = trim(azureRegion)
+        googleKey = trim(googleKey)
+        deepLKey = trim(deepLKey)
+        openAIBaseURL = trim(openAIBaseURL)
+        openAIKey = trim(openAIKey)
+        openAIModel = trim(openAIModel)
+        yandexKey = trim(yandexKey)
+        yandexFolderId = trim(yandexFolderId)
+        libreBaseURL = trim(libreBaseURL)
+        libreKey = trim(libreKey)
+
         if let mode = EngineMode(rawValue: engineMode) ?? EngineMode.migrated(from: engineMode) {
             model.engineMode = mode
             engineMode = mode.rawValue
@@ -188,6 +214,8 @@ struct SettingsView: View {
         savedYandexFolderId = yandexFolderId
         savedLibreBaseURL = libreBaseURL
         savedLibreKey = libreKey
+        deepLUsageText = nil
+        openAICheckText = nil
     }
 
     private func checkDeepLUsage() async {
@@ -470,7 +498,7 @@ struct SettingsView: View {
                         Text("Check usage")
                     }
                 }
-                .disabled(deepLUsageLoading || savedDeepLKey.isEmpty)
+                .disabled(deepLUsageLoading || savedDeepLKey.isEmpty || hasCloudDraftChanges)
                 if let deepLUsageText {
                     Text(deepLUsageText).footnoteMuted()
                 }
@@ -533,7 +561,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(openAICheckLoading || savedOpenAIBaseURL.isEmpty || savedOpenAIKey.isEmpty || savedOpenAIModel.isEmpty)
+                .disabled(openAICheckLoading || hasCloudDraftChanges || !OpenAICompatibleProvider().isConfigured())
                 if let openAICheckText {
                     Text(openAICheckText)
                         .font(.system(size: 12))
@@ -630,13 +658,13 @@ struct SettingsView: View {
             cardHeader(overline: "Shortcuts", title: nil, icon: "keyboard", description: nil)
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
-                HotkeyRecorder(title: "Translate:", slot: .translate) { _ in
+                HotkeyRecorder(title: "Translate:", slot: .translate, activeRecordingSlot: $recordingSlot) { _ in
                     model.applyHotKey(.translate)
                 }
-                HotkeyRecorder(title: "Speak translation:", slot: .speak) { _ in
+                HotkeyRecorder(title: "Speak translation:", slot: .speak, activeRecordingSlot: $recordingSlot) { _ in
                     model.applyHotKey(.speak)
                 }
-                HotkeyRecorder(title: "Translate screenshot:", slot: .ocr) { _ in
+                HotkeyRecorder(title: "Translate screenshot:", slot: .ocr, activeRecordingSlot: $recordingSlot) { _ in
                     model.applyHotKey(.ocr)
                 }
             }
@@ -865,7 +893,9 @@ struct SettingsView: View {
         if let src = model.sourceLanguageCode, !codes.contains(src) {
             codes.append(src)
         }
-        return codes.sorted { model.englishDisplayName(for: $0) < model.englishDisplayName(for: $1) }
+        return codes.sorted {
+            model.displayName(for: $0).localizedStandardCompare(model.displayName(for: $1)) == .orderedAscending
+        }
     }
 
     private func targetOptions(for current: String) -> [String] {
@@ -873,7 +903,9 @@ struct SettingsView: View {
         if !codes.contains(current) {
             codes.append(current)
         }
-        return codes.sorted { model.englishDisplayName(for: $0) < model.englishDisplayName(for: $1) }
+        return codes.sorted {
+            model.displayName(for: $0).localizedStandardCompare(model.displayName(for: $1)) == .orderedAscending
+        }
     }
 
     private var accessibilityNotice: some View {
