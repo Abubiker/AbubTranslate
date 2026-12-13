@@ -6,7 +6,7 @@ Runs on Apple Translation — on device, no key, no network. Plug in DeepL,
 Google, Azure, Yandex, LibreTranslate, MyMemory or any OpenAI-compatible
 server, including one running on your own machine.
 
-![platform](https://img.shields.io/badge/macOS-15%2B-black) ![swift](https://img.shields.io/badge/Swift-6-orange) ![license](https://img.shields.io/badge/license-GPL--3.0-blue)
+![CI](https://github.com/Abubiker/AbubTranslate/actions/workflows/ci.yml/badge.svg) ![platform](https://img.shields.io/badge/macOS-15%2B-black) ![swift](https://img.shields.io/badge/Swift-6-orange) ![license](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 [Читать по-русски](README.ru.md)
 

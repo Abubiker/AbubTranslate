@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check localizations
+        run: bash Scripts/check-locales.sh
+
+      - name: Run standalone logic self-check
+        run: |
+          swiftc -swift-version 6 -O -o /tmp/selfcheck \
+            Sources/Managers/TranslationDirection.swift \
+            Sources/Managers/TextChunker.swift \
+            Sources/Managers/VersionCompare.swift \
+            Tools/SelfCheck.swift
+          /tmp/selfcheck
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build and run unit tests
+        run: |
+          xcodebuild test \
+            -project AbubTranslate.xcodeproj \
+            -scheme AbubTranslate \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGNING_ALLOWED=NO

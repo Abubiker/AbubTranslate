@@ -6,45 +6,10 @@ struct SettingsView: View {
     @AppStorage("appearanceMode") private var appearanceMode = "system"
     @State private var launchAtLogin = false
     // Движок и ключи облачных движков — единственные поля в этом экране,
-    // которые НЕ применяются на лету: смена движка посреди набора ключа
-    // гоняла бы перевод по недописанным данным. Черновик живёт здесь
+    // которые НЕ применяются на лету: черновик живёт в CloudSettingsDraft
     // и уходит в модель только по нажатию «Сохранить».
-    @State private var cloudEmail: String = ""
-    @State private var azureKey: String = ""
-    @State private var azureRegion: String = ""
-    @State private var googleKey: String = ""
-    @State private var deepLKey: String = ""
-    @State private var openAIBaseURL: String = ""
-    @State private var openAIKey: String = ""
-    @State private var openAIModel: String = ""
-    @State private var openAIDisableThinking = true
-    @State private var yandexKey: String = ""
-    @State private var yandexFolderId: String = ""
-    @State private var libreBaseURL: String = ""
-    @State private var libreKey: String = ""
-    @State private var engineMode: String = "apple"
-    // Снимок последнего сохранённого состояния — сравнение hasCloudDraftChanges
-    // идёт против ЭТИХ @State, не против model.*. model.engineMode/
-    // cloudContactEmail и т.п. — вычисляемые свойства поверх
-    // UserDefaults/Keychain, @Observable их не отслеживает: запись в них не
-    // помечает вьюху грязной. Если единственное реальное изменение — почта,
-    // а движок остался тем же (String присвоение самому себе SwiftUI не
-    // считает изменением), вьюха не перерисовывалась вообще — и полоса
-    // «Сохранить» висела вечно, хотя запись в UserDefaults уже прошла.
-    @State private var savedEngineMode: String = "apple"
-    @State private var savedCloudEmail: String = ""
-    @State private var savedAzureKey: String = ""
-    @State private var savedAzureRegion: String = ""
-    @State private var savedGoogleKey: String = ""
-    @State private var savedDeepLKey: String = ""
-    @State private var savedOpenAIBaseURL: String = ""
-    @State private var savedOpenAIKey: String = ""
-    @State private var savedOpenAIModel: String = ""
-    @State private var savedOpenAIDisableThinking = true
-    @State private var savedYandexKey: String = ""
-    @State private var savedYandexFolderId: String = ""
-    @State private var savedLibreBaseURL: String = ""
-    @State private var savedLibreKey: String = ""
+    @State private var draft = CloudSettingsDraft()
+    @State private var savedDraft = CloudSettingsDraft()
     @State private var sourceLanguage: String = "auto"
     @State private var appLocaleRaw: String = "en"
     @State private var deepLUsageText: String?
@@ -109,111 +74,29 @@ struct SettingsView: View {
         }
         // Кнопка панели сменила движок мимо «Сохранить»: подтягиваем
         // только черновик движка, несохранённые ключи не трогаем.
-        // engineMode — computed над UserDefaults, @Observable его не видит,
+        // draft.engineMode — computed над UserDefaults, @Observable его не видит,
         // поэтому сигнал — отдельный хранимый токен.
         .onChange(of: model.engineDraftSyncToken) { _, _ in
-            engineMode = model.engineMode.rawValue
-            savedEngineMode = engineMode
+            draft.engineMode = model.engineMode.rawValue
+            savedDraft.engineMode = draft.engineMode
         }
     }
 
     /// Черновик движка/токена/почты не сохранён при закрытии окна — тихо
-    /// пропадает, ровно как в любой форме за кнопкой «Сохранить». Ничего
-    /// не коммитим за пользователя молча.
+    /// пропадает, ровно как в любой форме за кнопкой «Сохранить».
     private func resetCloudDraft() {
-        engineMode = model.engineMode.rawValue
-        cloudEmail = model.cloudContactEmail
-        azureKey = model.azureKey ?? ""
-        azureRegion = model.azureRegion ?? ""
-        googleKey = model.googleKey ?? ""
-        deepLKey = model.deepLKey ?? ""
-        openAIBaseURL = model.openAIBaseURL ?? ""
-        openAIKey = model.openAIKey ?? ""
-        openAIModel = model.openAIModel ?? ""
-        openAIDisableThinking = model.openAIDisableThinking
-        yandexKey = model.yandexKey ?? ""
-        yandexFolderId = model.yandexFolderId ?? ""
-        libreBaseURL = model.libreTranslateBaseURL ?? ""
-        libreKey = model.libreTranslateKey ?? ""
-        savedEngineMode = engineMode
-        savedCloudEmail = cloudEmail
-        savedAzureKey = azureKey
-        savedAzureRegion = azureRegion
-        savedGoogleKey = googleKey
-        savedDeepLKey = deepLKey
-        savedOpenAIBaseURL = openAIBaseURL
-        savedOpenAIKey = openAIKey
-        savedOpenAIModel = openAIModel
-        savedOpenAIDisableThinking = openAIDisableThinking
-        savedYandexKey = yandexKey
-        savedYandexFolderId = yandexFolderId
-        savedLibreBaseURL = libreBaseURL
-        savedLibreKey = libreKey
+        let loaded = CloudSettingsDraft.load(from: model)
+        draft = loaded
+        savedDraft = loaded
     }
 
     private var hasCloudDraftChanges: Bool {
-        engineMode != savedEngineMode
-            || cloudEmail != savedCloudEmail
-            || azureKey != savedAzureKey
-            || azureRegion != savedAzureRegion
-            || googleKey != savedGoogleKey
-            || deepLKey != savedDeepLKey
-            || openAIBaseURL != savedOpenAIBaseURL
-            || openAIKey != savedOpenAIKey
-            || openAIModel != savedOpenAIModel
-            || openAIDisableThinking != savedOpenAIDisableThinking
-            || yandexKey != savedYandexKey
-            || yandexFolderId != savedYandexFolderId
-            || libreBaseURL != savedLibreBaseURL
-            || libreKey != savedLibreKey
+        draft != savedDraft
     }
 
     private func saveCloudDraft() {
-        let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        cloudEmail = trim(cloudEmail)
-        azureKey = trim(azureKey)
-        azureRegion = trim(azureRegion)
-        googleKey = trim(googleKey)
-        deepLKey = trim(deepLKey)
-        openAIBaseURL = trim(openAIBaseURL)
-        openAIKey = trim(openAIKey)
-        openAIModel = trim(openAIModel)
-        yandexKey = trim(yandexKey)
-        yandexFolderId = trim(yandexFolderId)
-        libreBaseURL = trim(libreBaseURL)
-        libreKey = trim(libreKey)
-
-        if let mode = EngineMode(rawValue: engineMode) ?? EngineMode.migrated(from: engineMode) {
-            model.engineMode = mode
-            engineMode = mode.rawValue
-        }
-        model.cloudContactEmail = cloudEmail
-        model.azureKey = azureKey
-        model.azureRegion = azureRegion
-        model.googleKey = googleKey
-        model.deepLKey = deepLKey
-        model.openAIBaseURL = openAIBaseURL
-        model.openAIKey = openAIKey
-        model.openAIModel = openAIModel
-        model.openAIDisableThinking = openAIDisableThinking
-        model.yandexKey = yandexKey
-        model.yandexFolderId = yandexFolderId
-        model.libreTranslateBaseURL = libreBaseURL
-        model.libreTranslateKey = libreKey
-        savedEngineMode = engineMode
-        savedCloudEmail = cloudEmail
-        savedAzureKey = azureKey
-        savedAzureRegion = azureRegion
-        savedGoogleKey = googleKey
-        savedDeepLKey = deepLKey
-        savedOpenAIBaseURL = openAIBaseURL
-        savedOpenAIKey = openAIKey
-        savedOpenAIModel = openAIModel
-        savedOpenAIDisableThinking = openAIDisableThinking
-        savedYandexKey = yandexKey
-        savedYandexFolderId = yandexFolderId
-        savedLibreBaseURL = libreBaseURL
-        savedLibreKey = libreKey
+        draft.save(to: model)
+        savedDraft = draft
         deepLUsageText = nil
         openAICheckText = nil
     }
@@ -311,19 +194,19 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var contextualCard: some View {
-        if engineMode == EngineMode.appleMyMemory.rawValue {
+        if draft.engineMode == EngineMode.appleMyMemory.rawValue {
             myMemoryCard
-        } else if engineMode == EngineMode.azureCloud.rawValue {
+        } else if draft.engineMode == EngineMode.azureCloud.rawValue {
             azureCard
-        } else if engineMode == EngineMode.googleCloud.rawValue {
+        } else if draft.engineMode == EngineMode.googleCloud.rawValue {
             googleCard
-        } else if engineMode == EngineMode.deepLCloud.rawValue {
+        } else if draft.engineMode == EngineMode.deepLCloud.rawValue {
             deepLCard
-        } else if engineMode == EngineMode.openAICompatible.rawValue {
+        } else if draft.engineMode == EngineMode.openAICompatible.rawValue {
             openAICard
-        } else if engineMode == EngineMode.yandexCloud.rawValue {
+        } else if draft.engineMode == EngineMode.yandexCloud.rawValue {
             yandexCard
-        } else if engineMode == EngineMode.libreTranslate.rawValue {
+        } else if draft.engineMode == EngineMode.libreTranslate.rawValue {
             libreCard
         }
     }
@@ -373,7 +256,7 @@ struct SettingsView: View {
             // Черновик: contextualCard ниже следует за ним сразу (чтобы можно
             // было настроить поля нового режима до сохранения), а вот сам
             // model.engineMode меняется только в saveCloudDraft().
-            Picker("Engine", selection: $engineMode) {
+            Picker("Engine", selection: $draft.engineMode) {
                 ForEach(EngineMode.pickerCases, id: \.rawValue) { mode in
                     Text(model.localizedString(mode.displayNameKey)).tag(mode.rawValue)
                 }
@@ -386,7 +269,7 @@ struct SettingsView: View {
             // длинный пересказ того же самого был чистым дублированием
             // (и вдобавок устарел: там всё ещё говорилось, что HuggingFace
             // работает без ключа).
-            if let mode = EngineMode(rawValue: engineMode) ?? EngineMode.migrated(from: engineMode) {
+            if let mode = EngineMode(rawValue: draft.engineMode) ?? EngineMode.migrated(from: draft.engineMode) {
                 Text(model.localizedString(mode.descriptionKey))
                     .footnoteMuted()
             }
@@ -405,7 +288,7 @@ struct SettingsView: View {
     private var myMemoryCard: some View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "MyMemory", icon: "envelope", description: nil)
-            TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+            TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
             Text("No key needed. 5k characters/day, 50k with any email — no signup.")
@@ -434,10 +317,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "Azure Translator", icon: "cloud", description: nil)
 
-            SecureField("Azure key", text: $azureKey, prompt: Text("subscription key"))
+            SecureField("Azure key", text: $draft.azureKey, prompt: Text("subscription key"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
-            TextField("Azure region", text: $azureRegion, prompt: Text("e.g. westeurope — optional for global resources"))
+            TextField("Azure region", text: $draft.azureRegion, prompt: Text("e.g. westeurope — optional for global resources"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
             keySource("portal.azure.com", "https://portal.azure.com")
@@ -446,7 +329,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if Azure has no key or fails.")
@@ -460,7 +343,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "Google Translate", icon: "cloud", description: nil)
 
-            SecureField("Google key", text: $googleKey, prompt: Text("API key"))
+            SecureField("Google key", text: $draft.googleKey, prompt: Text("API key"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
             keySource("console.cloud.google.com", "https://console.cloud.google.com/apis/credentials")
@@ -469,7 +352,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if Google has no key or fails.")
@@ -483,7 +366,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "DeepL", icon: "cloud", description: nil)
 
-            SecureField("DeepL key", text: $deepLKey, prompt: Text("API key"))
+            SecureField("DeepL key", text: $draft.deepLKey, prompt: Text("API key"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
             keySource("developers.deepl.com", "https://developers.deepl.com")
@@ -498,7 +381,7 @@ struct SettingsView: View {
                         Text("Check usage")
                     }
                 }
-                .disabled(deepLUsageLoading || savedDeepLKey.isEmpty || hasCloudDraftChanges)
+                .disabled(deepLUsageLoading || savedDraft.deepLKey.isEmpty || hasCloudDraftChanges)
                 if let deepLUsageText {
                     Text(deepLUsageText).footnoteMuted()
                 }
@@ -506,7 +389,7 @@ struct SettingsView: View {
             // Проверяет СОХРАНЁННЫЙ ключ (Keychain через DeepLProvider), не
             // черновик в поле выше — как и перевод, использует только то,
             // что реально прошло через «Сохранить».
-            if savedDeepLKey.isEmpty {
+            if savedDraft.deepLKey.isEmpty {
                 Text("Save a key first to check usage.")
                     .footnoteMuted()
             }
@@ -515,7 +398,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if DeepL has no key or fails.")
@@ -529,22 +412,22 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "OpenAI-compatible", icon: "cloud", description: nil)
 
-            TextField("Base URL", text: $openAIBaseURL, prompt: Text("https://api.openai.com/v1"))
+            TextField("Base URL", text: $draft.openAIBaseURL, prompt: Text("https://api.openai.com/v1"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
                 .textContentType(.URL)
 
-            SecureField("API key", text: $openAIKey, prompt: Text("sk-..."))
+            SecureField("API key", text: $draft.openAIKey, prompt: Text("sk-..."))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
 
-            TextField("Model", text: $openAIModel, prompt: Text("gpt-4o-mini"))
+            TextField("Model", text: $draft.openAIModel, prompt: Text("gpt-4o-mini"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13, design: .monospaced))
                 .autocorrectionDisabled()
 
-            Toggle("Disable model thinking", isOn: $openAIDisableThinking)
+            Toggle("Disable model thinking", isOn: $draft.openAIDisableThinking)
                 .font(.system(size: 13))
             Text("Turns off reasoning tokens on DeepSeek/Qwen/o-series models — the main cause of slow translations. Strict servers that reject the extra fields get an automatic retry without them.")
                 .footnoteMuted()
@@ -570,7 +453,7 @@ struct SettingsView: View {
                         .lineLimit(3)
                 }
             }
-            if savedOpenAIBaseURL.isEmpty || savedOpenAIKey.isEmpty || savedOpenAIModel.isEmpty {
+            if savedDraft.openAIBaseURL.isEmpty || savedDraft.openAIKey.isEmpty || savedDraft.openAIModel.isEmpty {
                 Text("Save base URL, key and model first to check connection.")
                     .footnoteMuted()
             } else {
@@ -582,7 +465,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if OpenAI has no key or fails.")
@@ -596,11 +479,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "Yandex Cloud Translate", icon: "cloud", description: nil)
 
-            SecureField("Yandex key", text: $yandexKey, prompt: Text("service account API key"))
+            SecureField("Yandex key", text: $draft.yandexKey, prompt: Text("service account API key"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
             keySource("console.yandex.cloud", "https://console.yandex.cloud")
-            TextField("Folder ID", text: $yandexFolderId, prompt: Text("optional for service-account keys"))
+            TextField("Folder ID", text: $draft.yandexFolderId, prompt: Text("optional for service-account keys"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
@@ -613,7 +496,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if Yandex has no key or fails.")
@@ -627,12 +510,12 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: DSTokens.sm) {
             cardHeader(overline: "Cloud", title: "LibreTranslate", icon: "cloud", description: nil)
 
-            TextField("Server URL", text: $libreBaseURL, prompt: Text("https://libretranslate.com"))
+            TextField("Server URL", text: $draft.libreBaseURL, prompt: Text("https://libretranslate.com"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
                 .textContentType(.URL)
-            SecureField("API key", text: $libreKey, prompt: Text("optional on self-hosted"))
+            SecureField("API key", text: $draft.libreKey, prompt: Text("optional on self-hosted"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 13))
 
@@ -643,7 +526,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: DSTokens.xs) {
                 providerLabel("MyMemory — fallback")
-                TextField("Email", text: $cloudEmail, prompt: Text("optional"))
+                TextField("Email", text: $draft.cloudEmail, prompt: Text("optional"))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13))
                 Text("Automatic fallback if LibreTranslate has no key or fails.")

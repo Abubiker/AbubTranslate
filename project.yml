@@ -40,6 +40,20 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSHumanReadableCopyright: "GPL-3.0-only — © 2026 Dmitry Marchenko"
+    scheme:
+      testTargets:
+        - AbubTranslateTests
+  AbubTranslateTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: tests/AbubTranslateTests
+    dependencies:
+      - target: AbubTranslate
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: com.opensource.abubtranslate.tests
 settings:
   base:
     SWIFT_VERSION: "6.0"

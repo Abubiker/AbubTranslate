@@ -6,6 +6,19 @@ import Security
 enum KeychainHelper {
     private static let service = "com.opensource.abubtranslate.keys"
 
+    #if DEBUG
+    private static let testLock = NSLock()
+    /// In-memory хранилище для юнит-тестов (в т.ч. на CI без разблокированного Keychain).
+    /// Когда не `nil`, save/load/delete работают в памяти вместо Security.framework.
+    private nonisolated(unsafe) static var _testStorage: [String: String]?
+
+    static func useInMemoryStorageForTests(_ enabled: Bool) {
+        testLock.lock()
+        _testStorage = enabled ? [:] : nil
+        testLock.unlock()
+    }
+    #endif
+
     /// Без kSecUseDataProtectionKeychain — сознательно. Приложение не несёт
     /// entitlements-файла с keychain-access-group, а SecItemAdd с этим
     /// флагом на неподписанном такой группой процессе падает
@@ -24,6 +37,19 @@ enum KeychainHelper {
 
     @discardableResult
     static func save(_ value: String, for key: String) -> OSStatus {
+        #if DEBUG
+        testLock.lock()
+        if _testStorage != nil {
+            if value.isEmpty {
+                _testStorage?.removeValue(forKey: key)
+            } else {
+                _testStorage?[key] = value
+            }
+            testLock.unlock()
+            return errSecSuccess
+        }
+        testLock.unlock()
+        #endif
         guard !value.isEmpty else {
             return SecItemDelete(baseQuery(for: key) as CFDictionary)
         }
@@ -53,6 +79,15 @@ enum KeychainHelper {
     }
 
     static func load(for key: String) -> String? {
+        #if DEBUG
+        testLock.lock()
+        if let storage = _testStorage {
+            let value = storage[key]
+            testLock.unlock()
+            return value
+        }
+        testLock.unlock()
+        #endif
         var query = baseQuery(for: key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -63,6 +98,15 @@ enum KeychainHelper {
     }
 
     static func delete(for key: String) {
+        #if DEBUG
+        testLock.lock()
+        if _testStorage != nil {
+            _testStorage?.removeValue(forKey: key)
+            testLock.unlock()
+            return
+        }
+        testLock.unlock()
+        #endif
         SecItemDelete(baseQuery(for: key) as CFDictionary)
     }
 
